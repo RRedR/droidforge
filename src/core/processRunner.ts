@@ -56,6 +56,16 @@ export function runProcess(
     const needsShell =
       options.shell ?? (isWin && /\.(bat|cmd)$/i.test(command));
 
+    const quoteWinArg = (arg: string): string => {
+      if (!/[\s"&|<>^()]/.test(arg)) {
+        return arg;
+      }
+      return `"${arg.replace(/"/g, '\\"')}"`;
+    };
+
+    const spawnCmd = needsShell && isWin ? quoteWinArg(command) : command;
+    const spawnArgs = needsShell && isWin ? args.map(quoteWinArg) : args;
+
     const spawnOpts: SpawnOptions = {
       cwd: options.cwd,
       env: options.env ? { ...process.env, ...options.env } : process.env,
@@ -65,7 +75,7 @@ export function runProcess(
       stdio: ['ignore', 'pipe', 'pipe'],
     };
 
-    const child = spawn(command, args, spawnOpts);
+    const child = spawn(spawnCmd, spawnArgs, spawnOpts);
 
     let stdout = '';
     let stderr = '';

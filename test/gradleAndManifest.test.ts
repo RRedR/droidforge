@@ -2,7 +2,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
-import { parseLocalPropertiesSdkDir } from '../src/core/sdkDetector';
+import {
+  getMaxSupportedJavaMajor,
+  parseGradleWrapperVersion,
+  parseJavaMajorVersion,
+  parseLocalPropertiesSdkDir,
+} from '../src/core/sdkDetector';
 import { isAndroidGradleProject } from '../src/core/workspaceDetector';
 import {
   MODEL_END_MARKER,
@@ -103,5 +108,25 @@ describe('Manifest, SDK & Gradle Model Parsing', () => {
     expect(model.modules[0].gradlePath).toBe(':app');
     expect(model.modules[0].variants[0].assembleTask).toBe(':app:assembleDebug');
     expect(model.modules[0].variants[0].applicationId).toBe('com.example.sample.debug');
+  });
+
+  it('maps Gradle wrapper versions to max supported Java major versions', () => {
+    expect(parseJavaMajorVersion('25.0.1')).toBe(25);
+    expect(parseJavaMajorVersion('17.0.12')).toBe(17);
+    expect(parseJavaMajorVersion('1.8.0_392')).toBe(8);
+
+    expect(getMaxSupportedJavaMajor('7.5')).toBe(17);
+    expect(getMaxSupportedJavaMajor('8.7')).toBe(21);
+    expect(getMaxSupportedJavaMajor('9.0')).toBe(25);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gradle-wrapper-test-'));
+    fs.mkdirSync(path.join(tmpDir, 'gradle', 'wrapper'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'gradle', 'wrapper', 'gradle-wrapper.properties'),
+      'distributionUrl=https\\://services.gradle.org/distributions/gradle-7.5-bin.zip\n',
+      'utf8'
+    );
+    expect(parseGradleWrapperVersion(tmpDir)).toBe('7.5');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

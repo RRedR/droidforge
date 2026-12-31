@@ -3,7 +3,10 @@ export interface AndroidEnvironment {
   sdkSource?: string;
   jdkPath?: string;
   jdkVersion?: string;
+  jdkMajorVersion?: number;
   jdkSource?: string;
+  gradleVersion?: string;
+  jdkCompatibilityWarning?: string;
   adbPath?: string;
   emulatorPath?: string;
   avdManagerPath?: string;

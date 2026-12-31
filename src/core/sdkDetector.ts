@@ -79,11 +79,87 @@ function getDefaultSdkCandidates(): Array<{ path: string; source: string }> {
   return candidates;
 }
 
+export function parseJavaMajorVersion(versionStr?: string): number | undefined {
+  if (!versionStr) {
+    return undefined;
+  }
+  const legacyMatch = versionStr.match(/^1\.(\d+)/);
+  if (legacyMatch) {
+    return parseInt(legacyMatch[1], 10);
+  }
+  const modernMatch = versionStr.match(/^(\d+)/);
+  return modernMatch ? parseInt(modernMatch[1], 10) : undefined;
+}
+
+/**
+ * Reads the Gradle version from `gradle/wrapper/gradle-wrapper.properties`.
+ */
+export function parseGradleWrapperVersion(workspaceRoot: string): string | undefined {
+  const propsPath = path.join(workspaceRoot, 'gradle', 'wrapper', 'gradle-wrapper.properties');
+  if (!fs.existsSync(propsPath)) {
+    return undefined;
+  }
+  try {
+    const content = fs.readFileSync(propsPath, 'utf8');
+    const match = content.match(/gradle-(\d+\.\d+(?:\.\d+)?)/);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Returns the maximum Java major version officially supported by a given Gradle version.
+ * Reference: https://docs.gradle.org/current/userguide/compatibility.html
+ */
+export function getMaxSupportedJavaMajor(gradleVersion: string): number {
+  const parts = gradleVersion.split('.').map((n) => parseInt(n, 10));
+  const major = parts[0] || 0;
+  const minor = parts[1] || 0;
+
+  if (major < 7) {
+    return 15;
+  }
+  if (major === 7) {
+    if (minor <= 2) return 16;
+    if (minor <= 5) return 17;
+    return 19;
+  }
+  if (major === 8) {
+    if (minor <= 4) return 20;
+    if (minor <= 9) return 21;
+    if (minor <= 13) return 23;
+    return 24;
+  }
+  // Gradle 9+
+  return 25;
+}
+
 function getDefaultJdkCandidates(): Array<{ path: string; source: string }> {
   const candidates: Array<{ path: string; source: string }> = [];
+  const home = os.homedir();
+
   if (process.env.JAVA_HOME) {
     candidates.push({ path: process.env.JAVA_HOME, source: 'JAVA_HOME' });
   }
+
+  const scanSubdirs = (parentDir: string, sourceLabel: string) => {
+    if (!fs.existsSync(parentDir)) {
+      return;
+    }
+    try {
+      for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          candidates.push({
+            path: path.join(parentDir, entry.name),
+            source: sourceLabel,
+          });
+        }
+      }
+    } catch {
+      // ignore permission/read errors
+    }
+  };
 
   if (process.platform === 'win32') {
     const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
@@ -91,16 +167,41 @@ function getDefaultJdkCandidates(): Array<{ path: string; source: string }> {
       { path: path.join(programFiles, 'Android', 'Android Studio', 'jbr'), source: 'Android Studio JBR' },
       { path: path.join(programFiles, 'Android', 'Android Studio', 'jre'), source: 'Android Studio JRE' }
     );
+    scanSubdirs(path.join(home, '.jdks'), 'IntelliJ/Android Studio JDKs');
+    scanSubdirs(path.join(programFiles, 'Java'), 'Program Files\\Java');
+    scanSubdirs(path.join(programFiles, 'Eclipse Adoptium'), 'Eclipse Adoptium');
+    scanSubdirs(path.join(programFiles, 'Microsoft'), 'Microsoft OpenJDK');
+    scanSubdirs(path.join(programFiles, 'Zulu'), 'Azul Zulu');
+    scanSubdirs(path.join(programFiles, 'Amazon Corretto'), 'Amazon Corretto');
+    scanSubdirs(path.join(programFiles, 'BellSoft'), 'BellSoft Liberica');
   } else if (process.platform === 'darwin') {
     candidates.push({
       path: '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
       source: 'Android Studio JBR',
     });
+    scanSubdirs(path.join(home, '.jdks'), 'User JDKs');
+    const jvmDir = '/Library/Java/JavaVirtualMachines';
+    if (fs.existsSync(jvmDir)) {
+      try {
+        for (const entry of fs.readdirSync(jvmDir, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            candidates.push({
+              path: path.join(jvmDir, entry.name, 'Contents', 'Home'),
+              source: 'macOS JVM',
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
   } else {
     candidates.push(
       { path: '/opt/android-studio/jbr', source: 'Android Studio JBR' },
       { path: '/usr/lib/jvm/default-java', source: 'System JVM' }
     );
+    scanSubdirs(path.join(home, '.jdks'), 'User JDKs');
+    scanSubdirs('/usr/lib/jvm', 'System JVM');
   }
 
   return candidates;
@@ -191,25 +292,84 @@ export async function detectAndroidEnvironment(
   const avdManagerPath = sdkPath ? findCmdlineTool(sdkPath, 'avdmanager') : undefined;
   const sdkManagerPath = sdkPath ? findCmdlineTool(sdkPath, 'sdkmanager') : undefined;
 
-  // 3. JDK
+  // 3. JDK (Gradle-version aware)
+  const gradleVersion = options.workspaceRoot
+    ? parseGradleWrapperVersion(options.workspaceRoot)
+    : undefined;
+  const maxSupportedJava = gradleVersion ? getMaxSupportedJavaMajor(gradleVersion) : undefined;
+
   let jdkPath: string | undefined;
   let jdkSource: string | undefined;
   let jdkVersion: string | undefined;
+  let jdkMajorVersion: number | undefined;
+  let jdkCompatibilityWarning: string | undefined;
 
-  const jdkCandidates: Array<{ path: string; source: string }> = [];
+  const discoveredJdks: Array<{
+    path: string;
+    source: string;
+    version?: string;
+    major?: number;
+  }> = [];
+
   if (options.configuredJdkPath?.trim()) {
-    jdkCandidates.push({ path: options.configuredJdkPath.trim(), source: 'VS Code setting' });
-  }
-  jdkCandidates.push(...getDefaultJdkCandidates());
-
-  for (const candidate of jdkCandidates) {
-    const javaBin = path.join(candidate.path, 'bin', `java${exeExt}`);
+    const configuredPath = path.resolve(options.configuredJdkPath.trim());
+    const javaBin = path.join(configuredPath, 'bin', `java${exeExt}`);
     if (fs.existsSync(javaBin)) {
-      jdkPath = path.resolve(candidate.path);
-      jdkSource = candidate.source;
-      jdkVersion = await probeJavaVersion(javaBin);
-      break;
+      const version = await probeJavaVersion(javaBin);
+      discoveredJdks.push({
+        path: configuredPath,
+        source: 'VS Code setting',
+        version,
+        major: parseJavaMajorVersion(version),
+      });
     }
+  } else {
+    const seenPaths = new Set<string>();
+    for (const candidate of getDefaultJdkCandidates()) {
+      const resolved = path.resolve(candidate.path);
+      const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+      if (seenPaths.has(key)) {
+        continue;
+      }
+      seenPaths.add(key);
+
+      const javaBin = path.join(resolved, 'bin', `java${exeExt}`);
+      if (fs.existsSync(javaBin)) {
+        const version = await probeJavaVersion(javaBin);
+        discoveredJdks.push({
+          path: resolved,
+          source: candidate.source,
+          version,
+          major: parseJavaMajorVersion(version),
+        });
+      }
+    }
+  }
+
+  if (discoveredJdks.length > 0) {
+    let chosen = discoveredJdks[0];
+
+    // If the default JDK is newer than what the project's Gradle version supports,
+    // automatically pick the highest compatible installed JDK instead!
+    if (
+      !options.configuredJdkPath?.trim() &&
+      maxSupportedJava !== undefined &&
+      chosen.major !== undefined &&
+      chosen.major > maxSupportedJava
+    ) {
+      const compatible = discoveredJdks
+        .filter((j) => j.major !== undefined && j.major >= 11 && j.major <= maxSupportedJava)
+        .sort((a, b) => (b.major ?? 0) - (a.major ?? 0));
+
+      if (compatible.length > 0) {
+        chosen = compatible[0];
+      }
+    }
+
+    jdkPath = chosen.path;
+    jdkSource = chosen.source;
+    jdkVersion = chosen.version;
+    jdkMajorVersion = chosen.major;
   }
 
   // Fallback: check java on PATH
@@ -217,8 +377,18 @@ export async function detectAndroidEnvironment(
     const pathVersion = await probeJavaVersion(`java${exeExt}`);
     if (pathVersion) {
       jdkVersion = pathVersion;
+      jdkMajorVersion = parseJavaMajorVersion(pathVersion);
       jdkSource = 'PATH';
     }
+  }
+
+  if (
+    gradleVersion &&
+    maxSupportedJava !== undefined &&
+    jdkMajorVersion !== undefined &&
+    jdkMajorVersion > maxSupportedJava
+  ) {
+    jdkCompatibilityWarning = `Java ${jdkMajorVersion} is too new for Gradle ${gradleVersion} (max Java ${maxSupportedJava}). Install JDK 17 or set androidKotlin.jdkPath.`;
   }
 
   return {
@@ -226,7 +396,10 @@ export async function detectAndroidEnvironment(
     sdkSource,
     jdkPath,
     jdkVersion,
+    jdkMajorVersion,
     jdkSource,
+    gradleVersion,
+    jdkCompatibilityWarning,
     adbPath,
     emulatorPath,
     avdManagerPath,
@@ -262,8 +435,12 @@ export function buildDoctorReport(env: AndroidEnvironment): DoctorCheckItem[] {
       ? {
           id: 'jdk',
           label: 'JDK',
-          status: 'ok',
-          detail: `Java ${env.jdkVersion}${env.jdkPath ? ` — ${env.jdkPath}` : ''} (${env.jdkSource})`,
+          status: env.jdkCompatibilityWarning ? 'error' : 'ok',
+          detail: env.jdkCompatibilityWarning
+            ? env.jdkCompatibilityWarning
+            : `Java ${env.jdkVersion}${env.jdkPath ? ` — ${env.jdkPath}` : ''} (${env.jdkSource})`,
+          actionTitle: env.jdkCompatibilityWarning ? 'Configure JDK Path' : undefined,
+          actionCommand: env.jdkCompatibilityWarning ? 'workbench.action.openSettings' : undefined,
         }
       : {
           id: 'jdk',

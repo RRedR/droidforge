@@ -17,43 +17,43 @@ import groovy.json.JsonOutput
 
 gradle.projectsEvaluated {
     rootProject.tasks.register("${EXPORT_TASK_NAME}") {
-        doLast {
-            def modules = []
-            rootProject.allprojects.each { proj ->
-                def isApp = proj.plugins.hasPlugin("com.android.application")
-                def isLib = proj.plugins.hasPlugin("com.android.library")
-                if (!isApp && !isLib) return
+        def modules = []
+        rootProject.allprojects.each { proj ->
+            def isApp = proj.plugins.hasPlugin("com.android.application")
+            def isLib = proj.plugins.hasPlugin("com.android.library")
+            if (!isApp && !isLib) return
 
-                def androidExt = proj.extensions.findByName("android")
-                if (androidExt == null) return
+            def androidExt = proj.extensions.findByName("android")
+            if (androidExt == null) return
 
-                def safeGet = { obj, prop ->
-                    try {
-                        return obj?.hasProperty(prop) ? obj."$prop" : null
-                    } catch (Throwable ignored) {
-                        return null
-                    }
+            def safeGet = { obj, prop ->
+                try {
+                    return obj?.hasProperty(prop) ? obj."$prop" : null
+                } catch (Throwable ignored) {
+                    return null
                 }
+            }
 
-                def defaultConfig = safeGet(androidExt, "defaultConfig")
-                def namespace = safeGet(androidExt, "namespace")?.toString()
-                def appId = safeGet(defaultConfig, "applicationId")?.toString() ?: namespace
+            def defaultConfig = safeGet(androidExt, "defaultConfig")
+            def namespace = safeGet(androidExt, "namespace")?.toString()
+            def appId = safeGet(defaultConfig, "applicationId")?.toString() ?: namespace
 
-                def extractSdk = { val ->
-                    if (val == null) return null
-                    if (val instanceof Number) return val.intValue()
-                    def apiLevel = safeGet(val, "apiLevel")
-                    if (apiLevel instanceof Number) return apiLevel.intValue()
-                    def str = val.toString()
-                    def m = (str =~ /(\\d+)/)
-                    return m.find() ? Integer.parseInt(m.group(1)) : null
-                }
+            def extractSdk = { val ->
+                if (val == null) return null
+                if (val instanceof Number) return val.intValue()
+                def apiLevel = safeGet(val, "apiLevel")
+                if (apiLevel instanceof Number) return apiLevel.intValue()
+                def str = val.toString()
+                def m = (str =~ /(\\d+)/)
+                return m.find() ? Integer.parseInt(m.group(1)) : null
+            }
 
-                def minSdk = extractSdk(safeGet(defaultConfig, "minSdk") ?: safeGet(defaultConfig, "minSdkVersion"))
-                def targetSdk = extractSdk(safeGet(defaultConfig, "targetSdk") ?: safeGet(defaultConfig, "targetSdkVersion"))
-                def compileSdk = extractSdk(safeGet(androidExt, "compileSdk") ?: safeGet(androidExt, "compileSdkVersion"))
+            def minSdk = extractSdk(safeGet(defaultConfig, "minSdk") ?: safeGet(defaultConfig, "minSdkVersion"))
+            def targetSdk = extractSdk(safeGet(defaultConfig, "targetSdk") ?: safeGet(defaultConfig, "targetSdkVersion"))
+            def compileSdk = extractSdk(safeGet(androidExt, "compileSdk") ?: safeGet(androidExt, "compileSdkVersion"))
 
-                def variants = []
+            def variants = []
+            try {
                 def rawVariants = isApp ? safeGet(androidExt, "applicationVariants") : safeGet(androidExt, "libraryVariants")
                 if (rawVariants != null) {
                     rawVariants.each { v ->
@@ -77,47 +77,54 @@ gradle.projectsEvaluated {
                         ])
                     }
                 }
+            } catch (Throwable ignored) {
+                // Fall back to buildTypes below
+            }
 
-                // Fallback if variants collection wasn't populated (e.g. newer AGP lazy DSL)
-                if (variants.isEmpty()) {
-                    def buildTypes = []
+            // Fallback if variants collection wasn't populated (e.g. newer AGP lazy DSL)
+            if (variants.isEmpty()) {
+                def buildTypes = []
+                try {
                     def rawBuildTypes = safeGet(androidExt, "buildTypes")
                     if (rawBuildTypes != null) {
                         rawBuildTypes.each { bt -> buildTypes.add(bt.name.toString()) }
                     }
-                    if (buildTypes.isEmpty()) {
-                        buildTypes = ["debug", "release"]
-                    }
-                    def prefix = proj.path == ":" ? "" : proj.path
-                    buildTypes.each { bt ->
-                        def capName = bt.capitalize()
-                        variants.add([
-                            name: bt,
-                            buildType: bt,
-                            flavors: [],
-                            applicationId: appId,
-                            assembleTask: "\${prefix}:assemble\${capName}",
-                            installTask: isApp ? "\${prefix}:install\${capName}" : null
-                        ])
-                    }
+                } catch (Throwable ignored) {}
+                if (buildTypes.isEmpty()) {
+                    buildTypes = ["debug", "release"]
                 }
-
-                modules.add([
-                    name: proj.name.toString(),
-                    gradlePath: proj.path.toString(),
-                    projectDir: proj.projectDir.absolutePath,
-                    type: isApp ? "application" : "library",
-                    namespace: namespace,
-                    applicationId: appId,
-                    minSdk: minSdk,
-                    targetSdk: targetSdk,
-                    compileSdk: compileSdk,
-                    variants: variants
-                ])
+                def prefix = proj.path == ":" ? "" : proj.path
+                buildTypes.each { bt ->
+                    def capName = bt.capitalize()
+                    variants.add([
+                        name: bt,
+                        buildType: bt,
+                        flavors: [],
+                        applicationId: appId,
+                        assembleTask: "\${prefix}:assemble\${capName}",
+                        installTask: isApp ? "\${prefix}:install\${capName}" : null
+                    ])
+                }
             }
 
+            modules.add([
+                name: proj.name.toString(),
+                gradlePath: proj.path.toString(),
+                projectDir: proj.projectDir.absolutePath,
+                type: isApp ? "application" : "library",
+                namespace: namespace,
+                applicationId: appId,
+                minSdk: minSdk,
+                targetSdk: targetSdk,
+                compileSdk: compileSdk,
+                variants: variants
+            ])
+        }
+
+        def serializedJson = JsonOutput.toJson([modules: modules])
+        doLast {
             println("${MODEL_START_MARKER}")
-            println(JsonOutput.toJson([modules: modules]))
+            println(serializedJson)
             println("${MODEL_END_MARKER}")
         }
     }

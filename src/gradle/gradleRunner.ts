@@ -158,9 +158,17 @@ export class GradleRunner {
     }
 
     const initScriptPath = writeTempInitScript();
-    const args = ['--init-script', initScriptPath, EXPORT_TASK_NAME, '--console=plain', ...extraGradleArgs];
+    const args = [
+      '--init-script',
+      initScriptPath,
+      EXPORT_TASK_NAME,
+      '--no-configuration-cache',
+      '--console=plain',
+      ...extraGradleArgs,
+    ];
 
     this.outputChannel.appendLine(`[DroidForge] Syncing Gradle project model...`);
+    this.outputChannel.appendLine(`[DroidForge] Command: ${wrapper} ${args.join(' ')}`);
     const result = await runProcess(wrapper, args, {
       cwd: rootDir,
       env: this.buildEnv(env),
@@ -174,7 +182,20 @@ export class GradleRunner {
     });
 
     if (result.exitCode !== 0) {
-      this.publishDiagnostics(`${result.stdout}\n${result.stderr}`);
+      const combined = `${result.stdout}\n${result.stderr}`;
+      this.publishDiagnostics(combined);
+      this.outputChannel.show(true);
+
+      const majorMatch = combined.match(/Unsupported class file major version (\d+)/);
+      if (majorMatch) {
+        const classVersion = parseInt(majorMatch[1], 10);
+        const javaVersion = classVersion - 44;
+        const gradleHint = env?.gradleVersion ? `Gradle ${env.gradleVersion}` : 'This project\'s Gradle version';
+        throw new Error(
+          `${gradleHint} does not support Java ${javaVersion} (class version ${classVersion}). Install JDK 17 or configure "androidKotlin.jdkPath" in VS Code settings.`
+        );
+      }
+
       throw new Error(`Gradle sync failed with exit code ${result.exitCode}. See "DroidForge" output.`);
     }
 
