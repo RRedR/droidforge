@@ -1,0 +1,269 @@
+{
+  "name": "droidforge",
+  "displayName": "DroidForge — Android (Kotlin) Toolkit",
+  "description": "Unified Android (Kotlin) development for VS Code: SDK Doctor, real-time ADB & AVD Manager, Gradle variant sync, 1-click Build & Run, and Kotlin LSP companion integration.",
+  "version": "0.1.0",
+  "publisher": "android-kotlin-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers",
+    "Other"
+  ],
+  "keywords": [
+    "android",
+    "kotlin",
+    "gradle",
+    "adb",
+    "emulator",
+    "avd",
+    "jetpack compose"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/settings.gradle",
+    "workspaceContains:**/settings.gradle.kts",
+    "workspaceContains:**/build.gradle",
+    "workspaceContains:**/build.gradle.kts",
+    "onView:androidKotlin.projectView",
+    "onView:androidKotlin.devicesView",
+    "onView:androidKotlin.doctorView",
+    "onCommand:androidKotlin.doctor"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "android-kotlin",
+          "title": "DroidForge",
+          "icon": "resources/android-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "android-kotlin": [
+        {
+          "id": "androidKotlin.projectView",
+          "name": "Project & Variants"
+        },
+        {
+          "id": "androidKotlin.devicesView",
+          "name": "Devices & Emulators"
+        },
+        {
+          "id": "androidKotlin.doctorView",
+          "name": "Environment & SDK"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "androidKotlin.doctor",
+        "title": "Android: Check Environment (Doctor)",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "androidKotlin.syncProject",
+        "title": "Android: Sync Gradle Project",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "androidKotlin.selectModule",
+        "title": "Android: Select Module",
+        "icon": "$(package)"
+      },
+      {
+        "command": "androidKotlin.selectVariant",
+        "title": "Android: Select Build Variant",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "androidKotlin.selectDevice",
+        "title": "Android: Select Target Device",
+        "icon": "$(device-mobile)"
+      },
+      {
+        "command": "androidKotlin.build",
+        "title": "Android: Build APK",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "androidKotlin.buildAndRun",
+        "title": "Android: Build & Run",
+        "icon": "$(play)"
+      },
+      {
+        "command": "androidKotlin.cancelBuild",
+        "title": "Android: Cancel Active Build",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "androidKotlin.refreshDevices",
+        "title": "Android: Refresh Devices & Emulators",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "androidKotlin.launchAvd",
+        "title": "Android: Launch Emulator (AVD)",
+        "icon": "$(vm-running)"
+      },
+      {
+        "command": "androidKotlin.launchAvdColdBoot",
+        "title": "Android: Cold Boot Emulator",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "androidKotlin.wipeAvd",
+        "title": "Android: Wipe Emulator Data",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "androidKotlin.stopEmulator",
+        "title": "Android: Stop Emulator",
+        "icon": "$(vm-outline)"
+      },
+      {
+        "command": "androidKotlin.takeScreenshot",
+        "title": "Android: Take Device Screenshot",
+        "icon": "$(device-camera)"
+      },
+      {
+        "command": "androidKotlin.openLogcatTerminal",
+        "title": "Android: Open Filtered Logcat",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "androidKotlin.installKotlinLsp",
+        "title": "Android: Install Recommended Kotlin LSP",
+        "icon": "$(extensions)"
+      },
+      {
+        "command": "androidKotlin.runGradleTask",
+        "title": "Android: Run Gradle Task",
+        "icon": "$(play-circle)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "androidKotlin.buildAndRun",
+          "when": "view == androidKotlin.projectView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "androidKotlin.syncProject",
+          "when": "view == androidKotlin.projectView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "androidKotlin.refreshDevices",
+          "when": "view == androidKotlin.devicesView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "androidKotlin.doctor",
+          "when": "view == androidKotlin.doctorView",
+          "group": "navigation@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "androidKotlin.launchAvd",
+          "when": "view == androidKotlin.devicesView && viewItem == avd",
+          "group": "inline@1"
+        },
+        {
+          "command": "androidKotlin.launchAvdColdBoot",
+          "when": "view == androidKotlin.devicesView && viewItem == avd",
+          "group": "avd@1"
+        },
+        {
+          "command": "androidKotlin.wipeAvd",
+          "when": "view == androidKotlin.devicesView && viewItem == avd",
+          "group": "avd@2"
+        },
+        {
+          "command": "androidKotlin.takeScreenshot",
+          "when": "view == androidKotlin.devicesView && viewItem =~ /^device/",
+          "group": "inline@1"
+        },
+        {
+          "command": "androidKotlin.openLogcatTerminal",
+          "when": "view == androidKotlin.devicesView && viewItem =~ /^device/",
+          "group": "inline@2"
+        },
+        {
+          "command": "androidKotlin.stopEmulator",
+          "when": "view == androidKotlin.devicesView && viewItem == device-emulator",
+          "group": "device@1"
+        },
+        {
+          "command": "androidKotlin.runGradleTask",
+          "when": "view == androidKotlin.projectView && viewItem == gradleTask",
+          "group": "inline@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "DroidForge (Android & Kotlin)",
+      "properties": {
+        "androidKotlin.sdkPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Android SDK directory. Leave empty to auto-detect from local.properties, ANDROID_HOME, or OS defaults."
+        },
+        "androidKotlin.jdkPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the JDK home directory used for Gradle builds. Leave empty to auto-detect from JAVA_HOME or Android Studio JBR."
+        },
+        "androidKotlin.adbHost": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Hostname of the ADB server."
+        },
+        "androidKotlin.adbPort": {
+          "type": "number",
+          "default": 5037,
+          "description": "TCP port of the ADB server."
+        },
+        "androidKotlin.autoSyncOnOpen": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically sync the Android Gradle project model when opening a workspace."
+        },
+        "androidKotlin.extraGradleArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional arguments passed to Gradle invocations (e.g. [\"--offline\", \"--stacktrace\"])."
+        },
+        "androidKotlin.recommendKotlinLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Prompt to install the recommended JetBrains Kotlin LSP companion extension (jetbrains.kotlin-server) when not installed."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "vscode:prepublish": "npm run typecheck && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}
