@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
@@ -12,6 +13,14 @@ import { StateManager } from './core/stateManager';
 import { isAndroidGradleProject } from './core/workspaceDetector';
 import { findBuiltApk, GradleRunner } from './gradle/gradleRunner';
 import { loadCachedProjectModel } from './gradle/initScript';
+import { AndroidColorProvider } from './language/colorProvider';
+import {
+  AndroidResourceDefinitionProvider,
+  AndroidResourceHoverProvider,
+} from './language/definitionAndHoverProvider';
+import { KotlinResourceCompletionProvider } from './language/kotlinResourceProvider';
+import { AndroidResourceIndex } from './language/resourceIndex';
+import { AndroidXmlCompletionProvider } from './language/xmlCompletionProvider';
 import { DeviceTreeDataProvider, DeviceTreeItem } from './views/deviceTreeView';
 import { DoctorTreeDataProvider } from './views/doctorTreeView';
 import { ProjectTreeDataProvider, ProjectTreeItem } from './views/projectTreeView';
@@ -41,11 +50,63 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const adbService = new AdbService();
   const avdManager = new AvdManager();
   const gradleRunner = new GradleRunner(outputChannel, diagnostics);
+  const resourceIndex = new AndroidResourceIndex();
 
   const projectTree = new ProjectTreeDataProvider(state);
   const deviceTree = new DeviceTreeDataProvider(state);
   const doctorTree = new DoctorTreeDataProvider(state);
   const statusBar = new AndroidStatusBar(state);
+
+  const rebuildResourceIndex = (rootDir?: string) => {
+    resourceIndex.clear();
+    if (!rootDir) {
+      return;
+    }
+
+    const indexedResDirs = new Set<string>();
+    const addResDir = (resDir: string, moduleName?: string) => {
+      const resolved = path.resolve(resDir);
+      if (indexedResDirs.has(resolved) || !fs.existsSync(resolved)) {
+        return;
+      }
+      indexedResDirs.add(resolved);
+      resourceIndex.indexResDirectory(resolved, moduleName);
+    };
+
+    // 1. Index synced Gradle modules
+    if (state.projectModel?.modules.length) {
+      for (const mod of state.projectModel.modules) {
+        addResDir(path.join(mod.projectDir, 'src', 'main', 'res'), mod.name);
+        addResDir(path.join(mod.projectDir, 'src', 'debug', 'res'), mod.name);
+      }
+    }
+
+    // 2. Fallback scan of root & immediate subprojects so autocomplete works before Gradle sync
+    addResDir(path.join(rootDir, 'src', 'main', 'res'), path.basename(rootDir));
+    try {
+      for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'build') {
+          continue;
+        }
+        addResDir(path.join(rootDir, entry.name, 'src', 'main', 'res'), entry.name);
+      }
+    } catch {
+      // Ignore read errors
+    }
+  };
+
+  // Register Android XML, Kotlin keywords/snippets/R.*, Go-to-Definition, Hover, and Color providers
+  const xmlSelector: vscode.DocumentSelector = [{ language: 'xml', scheme: 'file' }];
+  const kotlinSelector: vscode.DocumentSelector = [
+    { language: 'kotlin', scheme: 'file' },
+    { pattern: '**/*.{kt,kts}', scheme: 'file' },
+  ];
+  const androidLangSelector: vscode.DocumentSelector = [
+    { language: 'kotlin', scheme: 'file' },
+    { pattern: '**/*.{kt,kts}', scheme: 'file' },
+    { language: 'java', scheme: 'file' },
+    { language: 'xml', scheme: 'file' },
+  ];
 
   context.subscriptions.push(
     outputChannel,
@@ -55,7 +116,38 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     statusBar,
     vscode.window.registerTreeDataProvider('androidKotlin.projectView', projectTree),
     vscode.window.registerTreeDataProvider('androidKotlin.devicesView', deviceTree),
-    vscode.window.registerTreeDataProvider('androidKotlin.doctorView', doctorTree)
+    vscode.window.registerTreeDataProvider('androidKotlin.doctorView', doctorTree),
+    vscode.languages.registerCompletionItemProvider(
+      xmlSelector,
+      new AndroidXmlCompletionProvider(resourceIndex),
+      '@',
+      '/',
+      ':',
+      '<',
+      '"',
+      "'"
+    ),
+    vscode.languages.registerCompletionItemProvider(
+      kotlinSelector,
+      new KotlinResourceCompletionProvider(resourceIndex),
+      '.'
+    ),
+    vscode.languages.registerDefinitionProvider(
+      androidLangSelector,
+      new AndroidResourceDefinitionProvider(resourceIndex)
+    ),
+    vscode.languages.registerHoverProvider(
+      androidLangSelector,
+      new AndroidResourceHoverProvider(resourceIndex)
+    ),
+    vscode.languages.registerColorProvider(
+      [
+        { language: 'xml', scheme: 'file' },
+        { language: 'kotlin', scheme: 'file' },
+        { pattern: '**/*.{kt,kts}', scheme: 'file' },
+      ],
+      new AndroidColorProvider()
+    )
   );
 
   const refreshEnvironment = async () => {
@@ -103,6 +195,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const extraArgs = getConfig().get<string[]>('extraGradleArgs', []);
       const model = await gradleRunner.syncProjectModel(root, state.environment, extraArgs);
       state.setProjectModel(model);
+      rebuildResourceIndex(root);
       if (!silent) {
         vscode.window.showInformationMessage(
           `Android project synced: ${model.modules.length} module(s) found.`
@@ -503,18 +596,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       });
   }
 
-  // Start real-time ADB tracking and load AVDs
-  await refreshDevicesAndAvds();
-  adbService.startTracking((devices) => state.setDevices(devices));
+  // Start real-time ADB tracking and load AVDs in the background (don't block activation)
+  void refreshDevicesAndAvds().then(() => {
+    adbService.startTracking((devices) => state.setDevices(devices));
+  });
 
-  // Load cached project model immediately, then optionally sync in background
+  // Load cached project model immediately, then sync only if no cache exists
+  // (avoids competing with JetBrains Kotlin LSP for the Gradle lock on startup)
   if (projectRoot) {
     const cached = loadCachedProjectModel(projectRoot);
     if (cached) {
       state.setProjectModel(cached);
     }
-    if (getConfig().get<boolean>('autoSyncOnOpen', true)) {
-      void syncProject(true);
+    rebuildResourceIndex(projectRoot);
+
+    // Incrementally update Android resource index when files under res/ change
+    const resWatcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(projectRoot, '**/src/*/res/**')
+    );
+    resWatcher.onDidCreate((uri) => resourceIndex.indexFile(uri.fsPath));
+    resWatcher.onDidChange((uri) => resourceIndex.indexFile(uri.fsPath));
+    resWatcher.onDidDelete((uri) => resourceIndex.removeFile(uri.fsPath));
+    context.subscriptions.push(resWatcher);
+
+    if (!cached && getConfig().get<boolean>('autoSyncOnOpen', true)) {
+      const syncDelay = setTimeout(() => void syncProject(true), 5000);
+      context.subscriptions.push({ dispose: () => clearTimeout(syncDelay) });
     }
 
     // Re-sync when Gradle build files change

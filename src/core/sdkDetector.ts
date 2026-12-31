@@ -325,6 +325,7 @@ export async function detectAndroidEnvironment(
     }
   } else {
     const seenPaths = new Set<string>();
+    const validCandidates: Array<{ resolved: string; javaBin: string; source: string }> = [];
     for (const candidate of getDefaultJdkCandidates()) {
       const resolved = path.resolve(candidate.path);
       const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -335,15 +336,22 @@ export async function detectAndroidEnvironment(
 
       const javaBin = path.join(resolved, 'bin', `java${exeExt}`);
       if (fs.existsSync(javaBin)) {
-        const version = await probeJavaVersion(javaBin);
-        discoveredJdks.push({
-          path: resolved,
-          source: candidate.source,
-          version,
-          major: parseJavaMajorVersion(version),
-        });
+        validCandidates.push({ resolved, javaBin, source: candidate.source });
       }
     }
+
+    const probed = await Promise.all(
+      validCandidates.map(async (c) => {
+        const version = await probeJavaVersion(c.javaBin);
+        return {
+          path: c.resolved,
+          source: c.source,
+          version,
+          major: parseJavaMajorVersion(version),
+        };
+      })
+    );
+    discoveredJdks.push(...probed);
   }
 
   if (discoveredJdks.length > 0) {
