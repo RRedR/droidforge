@@ -9,6 +9,15 @@ import { formatAndroidColor, parseAndroidHexColor } from '../src/language/colorP
 import { extractResourceReferenceAtPosition } from '../src/language/definitionAndHoverProvider';
 import { detectKotlinResourceContext } from '../src/language/kotlinResourceProvider';
 import {
+  parseSourceSymbols,
+  ProjectSymbolIndex,
+} from '../src/language/projectSymbolIndex';
+import {
+  analyzeDocumentImports,
+  detectImportStatementPrefix,
+  needsAutoImport,
+} from '../src/language/projectSymbolProvider';
+import {
   AndroidResourceIndex,
   parseLayoutIds,
   parseValuesXml,
@@ -176,5 +185,114 @@ describe('Android Language & Resource Intelligence', () => {
 
     const opaque = parseAndroidHexColor('#FF6200EE')!;
     expect(formatAndroidColor(opaque, 'xml')).toBe('#6200EE');
+  });
+
+  it('parses Kotlin and Java top-level classes, interfaces, objects, and functions', () => {
+    const ktSource = [
+      'package com.google.mlkit.samples.nl.translate.kotlin',
+      '',
+      '/* class CommentedOut */',
+      'class TranslateFragment : Fragment() {',
+      '  class NestedShouldBeIgnored',
+      '}',
+      'data class TranslationResult(val text: String)',
+      'object TranslationHelper {}',
+      'fun formatLanguage(code: String): String = code',
+      'private fun secretHelper() {}',
+    ].join('\n');
+
+    const ktSymbols = parseSourceSymbols(ktSource, '/app/src/main/java/TranslateFragment.kt', 'app');
+    expect(ktSymbols.map((s) => `${s.kind}:${s.fqn}@${s.line}`)).toEqual([
+      'class:com.google.mlkit.samples.nl.translate.kotlin.TranslateFragment@4',
+      'class:com.google.mlkit.samples.nl.translate.kotlin.TranslationResult@7',
+      'object:com.google.mlkit.samples.nl.translate.kotlin.TranslationHelper@8',
+      'function:com.google.mlkit.samples.nl.translate.kotlin.formatLanguage@9',
+    ]);
+
+    const javaSource = [
+      'package com.google.mlkit.samples.nl.translate.java;',
+      'public class TranslateViewModel extends AndroidViewModel {',
+      '}',
+    ].join('\n');
+
+    const javaSymbols = parseSourceSymbols(javaSource, '/app/src/main/java/TranslateViewModel.java', 'app');
+    expect(javaSymbols).toHaveLength(1);
+    expect(javaSymbols[0]).toMatchObject({
+      name: 'TranslateViewModel',
+      fqn: 'com.google.mlkit.samples.nl.translate.java.TranslateViewModel',
+      kind: 'class',
+      line: 2,
+    });
+  });
+
+  it('analyzes imports and auto-import requirements accurately', () => {
+    const doc = [
+      'package com.example.ui',
+      '',
+      'import android.os.Bundle',
+      'import com.example.model.*',
+      '',
+      'class MainActivity',
+    ].join('\n');
+
+    const info = analyzeDocumentImports(doc);
+    expect(info.packageName).toBe('com.example.ui');
+    expect(info.insertLine).toBe(4);
+
+    expect(detectImportStatementPrefix('import com.google.ml')).toBe('com.google.ml');
+    expect(detectImportStatementPrefix('import ')).toBe('');
+    expect(detectImportStatementPrefix('val x = 1')).toBeUndefined();
+
+    const samePkgSym = {
+      name: 'OtherScreen',
+      packageName: 'com.example.ui',
+      fqn: 'com.example.ui.OtherScreen',
+      kind: 'class' as const,
+      filePath: '/a.kt',
+      line: 1,
+      column: 1,
+    };
+    const wildcardSym = {
+      name: 'User',
+      packageName: 'com.example.model',
+      fqn: 'com.example.model.User',
+      kind: 'class' as const,
+      filePath: '/b.kt',
+      line: 1,
+      column: 1,
+    };
+    const otherPkgSym = {
+      name: 'TranslateViewModel',
+      packageName: 'com.example.vm',
+      fqn: 'com.example.vm.TranslateViewModel',
+      kind: 'class' as const,
+      filePath: '/c.kt',
+      line: 1,
+      column: 1,
+    };
+
+    expect(needsAutoImport(info, samePkgSym)).toBe(false);
+    expect(needsAutoImport(info, wildcardSym)).toBe(false);
+    expect(needsAutoImport(info, otherPkgSym)).toBe(true);
+  });
+
+  it('indexes Kotlin/Java source directories across modules', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'android-sym-index-'));
+    const pkgDir = path.join(tmpDir, 'com', 'example');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pkgDir, 'EntryChoiceActivity.kt'),
+      'package com.example\nclass EntryChoiceActivity\n',
+      'utf8'
+    );
+
+    const index = new ProjectSymbolIndex();
+    index.indexSourceDirectory(tmpDir, 'app');
+
+    expect(index.findByName('EntryChoiceActivity')).toHaveLength(1);
+    expect(index.findByFqn('com.example.EntryChoiceActivity')).toHaveLength(1);
+    expect(index.getAllPackages()).toEqual(['com.example']);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

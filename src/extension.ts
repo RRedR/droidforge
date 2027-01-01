@@ -19,6 +19,11 @@ import {
   AndroidResourceHoverProvider,
 } from './language/definitionAndHoverProvider';
 import { KotlinResourceCompletionProvider } from './language/kotlinResourceProvider';
+import { ProjectSymbolIndex } from './language/projectSymbolIndex';
+import {
+  ProjectSymbolCompletionProvider,
+  ProjectSymbolDefinitionProvider,
+} from './language/projectSymbolProvider';
 import { AndroidResourceIndex } from './language/resourceIndex';
 import { AndroidXmlCompletionProvider } from './language/xmlCompletionProvider';
 import { DeviceTreeDataProvider, DeviceTreeItem } from './views/deviceTreeView';
@@ -51,14 +56,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const avdManager = new AvdManager();
   const gradleRunner = new GradleRunner(outputChannel, diagnostics);
   const resourceIndex = new AndroidResourceIndex();
+  const symbolIndex = new ProjectSymbolIndex();
 
   const projectTree = new ProjectTreeDataProvider(state);
   const deviceTree = new DeviceTreeDataProvider(state);
   const doctorTree = new DoctorTreeDataProvider(state);
   const statusBar = new AndroidStatusBar(state);
 
-  const rebuildResourceIndex = (rootDir?: string) => {
+  const rebuildProjectIndexes = (rootDir?: string) => {
     resourceIndex.clear();
+    symbolIndex.clear();
     if (!rootDir) {
       return;
     }
@@ -73,38 +80,84 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       resourceIndex.indexResDirectory(resolved, moduleName);
     };
 
-    // 1. Index synced Gradle modules
+    const indexedSrcDirs = new Set<string>();
+    const addModuleSrcDirs = (moduleDir: string, moduleName?: string) => {
+      const candidates = [
+        path.join(moduleDir, 'src', 'main', 'kotlin'),
+        path.join(moduleDir, 'src', 'main', 'java'),
+        path.join(moduleDir, 'src', 'debug', 'kotlin'),
+        path.join(moduleDir, 'src', 'debug', 'java'),
+      ];
+      for (const srcDir of candidates) {
+        const resolved = path.resolve(srcDir);
+        if (indexedSrcDirs.has(resolved) || !fs.existsSync(resolved)) {
+          continue;
+        }
+        indexedSrcDirs.add(resolved);
+        symbolIndex.indexSourceDirectory(resolved, moduleName);
+      }
+    };
+
+    // 1. Index synced Gradle modules (includes external module dirs like ../internal/chooserx)
     if (state.projectModel?.modules.length) {
       for (const mod of state.projectModel.modules) {
         addResDir(path.join(mod.projectDir, 'src', 'main', 'res'), mod.name);
         addResDir(path.join(mod.projectDir, 'src', 'debug', 'res'), mod.name);
+        addModuleSrcDirs(mod.projectDir, mod.name);
       }
     }
 
     // 2. Fallback scan of root & immediate subprojects so autocomplete works before Gradle sync
     addResDir(path.join(rootDir, 'src', 'main', 'res'), path.basename(rootDir));
+    addModuleSrcDirs(rootDir, path.basename(rootDir));
     try {
       for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'build') {
           continue;
         }
-        addResDir(path.join(rootDir, entry.name, 'src', 'main', 'res'), entry.name);
+        const subDir = path.join(rootDir, entry.name);
+        addResDir(path.join(subDir, 'src', 'main', 'res'), entry.name);
+        addModuleSrcDirs(subDir, entry.name);
       }
     } catch {
       // Ignore read errors
     }
+
+    // 3. Also scan external projectDir overrides declared in settings.gradle(.kts)
+    for (const settingsName of ['settings.gradle.kts', 'settings.gradle']) {
+      const settingsPath = path.join(rootDir, settingsName);
+      if (!fs.existsSync(settingsPath)) {
+        continue;
+      }
+      try {
+        const settingsText = fs.readFileSync(settingsPath, 'utf8');
+        const dirRegex = /projectDir\s*=\s*file\(\s*['"]([^'"]+)['"]\s*\)/g;
+        let match: RegExpExecArray | null;
+        while ((match = dirRegex.exec(settingsText)) !== null) {
+          const extDir = path.resolve(rootDir, match[1]);
+          const modName = path.basename(extDir);
+          addResDir(path.join(extDir, 'src', 'main', 'res'), modName);
+          addModuleSrcDirs(extDir, modName);
+        }
+      } catch {
+        // Ignore read errors
+      }
+    }
   };
 
-  // Register Android XML, Kotlin keywords/snippets/R.*, Go-to-Definition, Hover, and Color providers
+  // Register Android XML, Kotlin R.*, Project Symbols/Imports, Go-to-Definition, Hover, and Color providers
   const xmlSelector: vscode.DocumentSelector = [{ language: 'xml', scheme: 'file' }];
   const kotlinSelector: vscode.DocumentSelector = [
     { language: 'kotlin', scheme: 'file' },
     { pattern: '**/*.{kt,kts}', scheme: 'file' },
   ];
-  const androidLangSelector: vscode.DocumentSelector = [
+  const jvmSourceSelector: vscode.DocumentSelector = [
     { language: 'kotlin', scheme: 'file' },
     { pattern: '**/*.{kt,kts}', scheme: 'file' },
     { language: 'java', scheme: 'file' },
+  ];
+  const androidLangSelector: vscode.DocumentSelector = [
+    ...jvmSourceSelector,
     { language: 'xml', scheme: 'file' },
   ];
 
@@ -131,6 +184,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       kotlinSelector,
       new KotlinResourceCompletionProvider(resourceIndex),
       '.'
+    ),
+    vscode.languages.registerCompletionItemProvider(
+      jvmSourceSelector,
+      new ProjectSymbolCompletionProvider(symbolIndex),
+      '.',
+      ' '
+    ),
+    vscode.languages.registerDefinitionProvider(
+      jvmSourceSelector,
+      new ProjectSymbolDefinitionProvider(symbolIndex)
     ),
     vscode.languages.registerDefinitionProvider(
       androidLangSelector,
@@ -195,7 +258,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const extraArgs = getConfig().get<string[]>('extraGradleArgs', []);
       const model = await gradleRunner.syncProjectModel(root, state.environment, extraArgs);
       state.setProjectModel(model);
-      rebuildResourceIndex(root);
+      rebuildProjectIndexes(root);
       if (!silent) {
         vscode.window.showInformationMessage(
           `Android project synced: ${model.modules.length} module(s) found.`
@@ -608,7 +671,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (cached) {
       state.setProjectModel(cached);
     }
-    rebuildResourceIndex(projectRoot);
+    rebuildProjectIndexes(projectRoot);
 
     // Incrementally update Android resource index when files under res/ change
     const resWatcher = vscode.workspace.createFileSystemWatcher(
@@ -618,6 +681,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     resWatcher.onDidChange((uri) => resourceIndex.indexFile(uri.fsPath));
     resWatcher.onDidDelete((uri) => resourceIndex.removeFile(uri.fsPath));
     context.subscriptions.push(resWatcher);
+
+    // Incrementally update Kotlin/Java project symbol index when source files change
+    const srcWatcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(projectRoot, '**/src/**/*.{kt,java}')
+    );
+    srcWatcher.onDidCreate((uri) => symbolIndex.indexFile(uri.fsPath));
+    srcWatcher.onDidChange((uri) => symbolIndex.indexFile(uri.fsPath));
+    srcWatcher.onDidDelete((uri) => symbolIndex.removeFile(uri.fsPath));
+    context.subscriptions.push(srcWatcher);
 
     if (!cached && getConfig().get<boolean>('autoSyncOnOpen', true)) {
       const syncDelay = setTimeout(() => void syncProject(true), 5000);
