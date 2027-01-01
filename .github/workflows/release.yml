@@ -35,7 +35,7 @@ jobs:
       - name: Package production VSIX
         run: |
           node esbuild.mjs --production
-          npx --yes @vscode/vsce package --allow-missing-repository
+          npx --yes @vscode/vsce package
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

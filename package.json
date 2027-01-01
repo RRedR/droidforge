@@ -5,6 +5,14 @@
   "version": "0.1.3",
   "publisher": "RRedR",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RRedR/droidforge.git"
+  },
+  "homepage": "https://github.com/RRedR/droidforge#readme",
+  "bugs": {
+    "url": "https://github.com/RRedR/droidforge/issues"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
