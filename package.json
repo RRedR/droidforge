@@ -2,7 +2,7 @@
   "name": "droidforge",
   "displayName": "DroidForge — Android (Kotlin) Toolkit",
   "description": "Unified Android (Kotlin) development for VS Code: SDK Doctor, real-time ADB & AVD Manager, Gradle variant sync, 1-click Build & Run, and Kotlin LSP companion integration.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "RRedR",
   "license": "MIT",
   "engines": {
